@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
@@ -9,20 +9,17 @@ import type { FunctionReference } from "convex/server";
 import {
   ArrowDown,
   ArrowLeft,
-  ImagePlus,
   LoaderCircle,
   MessageSquare,
   MoreHorizontal,
-  Pencil,
-  Trash2,
   Users,
 } from "lucide-react";
-import { ConversationList } from "@/components/dashboard/conversation-list";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { ChatComposer } from "@/components/chat/chat-composer";
+import { MessageBubble } from "@/components/chat/message-bubble";
+import { ConversationsPanel } from "@/components/dashboard/conversations-panel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -39,10 +36,10 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/textarea";
 import { ChatMessage } from "@/lib/chat-message";
 import { ConversationListItem } from "@/lib/conversation-list";
-import { formatMessageTimestamp } from "@/lib/time";
+import { resolveConversationTitle } from "@/lib/conversation-title";
+import { formatDaySeparator, getDayBucketKey } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 type GroupMember = {
@@ -61,19 +58,6 @@ type DirectoryUser = {
   isOnline: boolean;
 };
 
-const EMOJI_REACTIONS = ["👍", "❤️", "😂", "😮", "😢"] as const;
-
-function initials(name: string) {
-  return (
-    name
-      .trim()
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((part) => part[0]?.toUpperCase() ?? "")
-      .join("") || "U"
-  );
-}
-
 export default function ChatPage() {
   const params = useParams<{ conversationId: string }>();
   const conversationId = params.conversationId;
@@ -88,6 +72,11 @@ export default function ChatPage() {
   const [groupTitleInput, setGroupTitleInput] = useState("");
   const [groupAvatarInput, setGroupAvatarInput] = useState("");
   const [showNewMessagesButton, setShowNewMessagesButton] = useState(false);
+  const [detailsSheetOpen, setDetailsSheetOpen] = useState(false);
+  const [shareMessageId, setShareMessageId] = useState<string | null>(null);
+  const [shareTargetConversationIds, setShareTargetConversationIds] = useState<string[]>([]);
+  const [sharingMessage, setSharingMessage] = useState(false);
+  const [uploadingGroupAvatar, setUploadingGroupAvatar] = useState(false);
   const [failedSendPayload, setFailedSendPayload] = useState<{
     content: string;
     file: File | null;
@@ -105,6 +94,9 @@ export default function ChatPage() {
   const conversations = useQuery(
     "conversations:listMine" as unknown as FunctionReference<"query">,
   ) as ConversationListItem[] | undefined;
+  const currentUser = useQuery("users:getCurrent" as unknown as FunctionReference<"query">) as
+    | { name: string }
+    | undefined;
   const unreadCounts = useQuery(
     "conversations:unreadCounts" as unknown as FunctionReference<"query">,
   ) as { conversationId: string; unreadCount: number }[] | undefined;
@@ -143,7 +135,13 @@ export default function ChatPage() {
   const updateGroupMetadata = useMutation(
     "groups:updateMetadata" as unknown as FunctionReference<"mutation">,
   );
+  const setGroupAvatarFromStorage = useMutation(
+    "groups:setAvatarFromStorage" as unknown as FunctionReference<"mutation">,
+  );
   const toggleReaction = useMutation("reactions:toggle" as unknown as FunctionReference<"mutation">);
+  const shareToConversations = useMutation(
+    "messages:shareToConversations" as unknown as FunctionReference<"mutation">,
+  );
 
   const orderedMessages = useMemo(() => [...(results as ChatMessage[])].reverse(), [results]);
   const latestMessageId = orderedMessages.length ? orderedMessages[orderedMessages.length - 1]._id : null;
@@ -167,6 +165,17 @@ export default function ChatPage() {
     }
     return `${typers.map((typer) => typer.name).join(", ")} typing...`;
   }, [typers]);
+  const resolvedConversationTitle = useMemo(
+    () =>
+      conversation
+        ? resolveConversationTitle(conversation, currentUser?.name)
+        : "Loading conversation...",
+    [conversation, currentUser?.name],
+  );
+  const shareableConversations = useMemo(
+    () => (conversations ?? []).filter((item) => item.conversationId !== conversationId),
+    [conversationId, conversations],
+  );
 
   function isNearBottom() {
     const container = messageListRef.current;
@@ -296,7 +305,7 @@ export default function ChatPage() {
     }
   }
 
-  async function handleSend(event: FormEvent<HTMLFormElement>) {
+  async function handleSend(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await sendPayload(newMessage, selectedFile);
   }
@@ -310,8 +319,7 @@ export default function ChatPage() {
     await sendPayload(payload.content, payload.file);
   }
 
-  async function handleEditSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function handleSaveEdit() {
     if (!editingMessageId) {
       return;
     }
@@ -341,7 +349,7 @@ export default function ChatPage() {
     }
   }
 
-  async function handleAddMember(event: FormEvent<HTMLFormElement>) {
+  async function handleAddMember(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!conversationId || !selectedMemberId) {
       return;
@@ -373,7 +381,7 @@ export default function ChatPage() {
     }
   }
 
-  async function handleUpdateGroupMetadata(event: FormEvent<HTMLFormElement>) {
+  async function handleUpdateGroupMetadata(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!conversationId || conversation?.type !== "group") {
       return;
@@ -393,80 +401,144 @@ export default function ChatPage() {
     }
   }
 
+  async function handleUploadGroupAvatar(file: File | null) {
+    if (!file || !conversationId || conversation?.type !== "group") {
+      return;
+    }
+
+    setError(null);
+    setUploadingGroupAvatar(true);
+    try {
+      const { uploadUrl } = await getUploadUrl({});
+      const uploadResponse = await fetch(uploadUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": file.type || "application/octet-stream",
+        },
+        body: file,
+      });
+      if (!uploadResponse.ok) {
+        throw new Error("Group avatar upload failed.");
+      }
+      const uploadJson = (await uploadResponse.json()) as { storageId: string };
+      await setGroupAvatarFromStorage({
+        conversationId: conversationId as never,
+        storageId: uploadJson.storageId as never,
+      });
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : "Failed to upload group image.");
+    } finally {
+      setUploadingGroupAvatar(false);
+    }
+  }
+
+  function toggleShareTarget(conversationIdToToggle: string) {
+    setShareTargetConversationIds((prev) =>
+      prev.includes(conversationIdToToggle)
+        ? prev.filter((id) => id !== conversationIdToToggle)
+        : [...prev, conversationIdToToggle],
+    );
+  }
+
+  function openShareSheet(messageId: string) {
+    setError(null);
+    setShareMessageId(messageId);
+    setShareTargetConversationIds([]);
+  }
+
+  async function handleShareMessage() {
+    if (!shareMessageId || !shareTargetConversationIds.length) {
+      setError("Select at least one conversation to share this message.");
+      return;
+    }
+    setError(null);
+    setSharingMessage(true);
+    try {
+      await shareToConversations({
+        messageId: shareMessageId as never,
+        targetConversationIds: shareTargetConversationIds as never,
+      });
+      setShareMessageId(null);
+      setShareTargetConversationIds([]);
+    } catch (shareError) {
+      setError(shareError instanceof Error ? shareError.message : "Failed to share message.");
+    } finally {
+      setSharingMessage(false);
+    }
+  }
+
   if (!conversationId) {
     return <p className="text-sm text-muted-foreground">Loading chat...</p>;
   }
 
   return (
-    <section className="grid gap-4 lg:grid-cols-[300px_1fr]">
-      <aside className="hidden lg:block">
-        <Card className="py-0">
-          <CardHeader className="px-5 pt-5 pb-2">
-            <CardTitle className="text-base">All Conversations</CardTitle>
-          </CardHeader>
-          <CardContent className="px-5 pb-5">
-            {conversations ? (
-              <ConversationList conversations={conversations} unreadByConversation={unreadByConversation} />
-            ) : (
-              <p className="text-sm text-muted-foreground">Loading conversations...</p>
-            )}
-          </CardContent>
-        </Card>
+    <section className="grid gap-4 xl:grid-cols-[320px_1fr_300px]">
+      <aside className="hidden xl:block">
+        {conversations ? (
+          <ConversationsPanel
+            activeConversationId={conversationId}
+            conversations={conversations}
+            currentUserName={currentUser?.name}
+            unreadByConversation={unreadByConversation}
+          />
+        ) : null}
       </aside>
 
       <div className="space-y-4">
-        <Card className="py-0">
+        <Card className="py-0 backdrop-blur-sm">
           <CardHeader className="px-5 pt-5 pb-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <div className="space-y-1">
-                <CardTitle className="text-lg">{conversation?.title ?? "Loading conversation..."}</CardTitle>
-                {typingLabel ? <CardDescription>{typingLabel}</CardDescription> : null}
+                <CardTitle className="text-lg font-semibold">{resolvedConversationTitle}</CardTitle>
+                <CardDescription>{typingLabel ?? "Realtime messaging"}</CardDescription>
               </div>
-
-              <div className="flex items-center gap-2 lg:hidden">
-                <Sheet>
+              <div className="flex items-center gap-1">
+                <Sheet onOpenChange={setDetailsSheetOpen} open={detailsSheetOpen}>
                   <SheetTrigger asChild>
-                    <Button size="sm" variant="outline">
-                      <MessageSquare className="size-4" />
-                      Chats
+                    <Button size="icon-sm" variant="ghost">
+                      <MoreHorizontal className="size-4" />
                     </Button>
                   </SheetTrigger>
-                  <SheetContent side="left" className="w-[90vw] max-w-sm">
+                  <SheetContent side="right" className="w-[90vw] max-w-sm">
                     <SheetHeader>
-                      <SheetTitle>Conversations</SheetTitle>
-                      <SheetDescription>Switch between active chats.</SheetDescription>
+                      <SheetTitle>Chat Details</SheetTitle>
+                      <SheetDescription>Members and settings.</SheetDescription>
                     </SheetHeader>
-                    <div className="px-4 pb-4">
-                      {conversations ? (
-                        <ConversationList conversations={conversations} unreadByConversation={unreadByConversation} />
-                      ) : (
-                        <p className="text-sm text-muted-foreground">Loading conversations...</p>
-                      )}
-                    </div>
+                    <div className="space-y-4 px-4 pb-4">{renderDetailsPanel()}</div>
                   </SheetContent>
                 </Sheet>
-
-                {conversation?.type === "group" ? (
-                  <Sheet>
-                    <SheetTrigger asChild>
-                      <Button size="sm" variant="outline">
-                        <Users className="size-4" />
-                        Group
-                      </Button>
-                    </SheetTrigger>
-                    <SheetContent side="right" className="w-[90vw] max-w-sm">
-                      <SheetHeader>
-                        <SheetTitle>Group Details</SheetTitle>
-                        <SheetDescription>Members and group controls.</SheetDescription>
-                      </SheetHeader>
-                      <div className="space-y-4 px-4 pb-4">{renderGroupPanel()}</div>
-                    </SheetContent>
-                  </Sheet>
-                ) : null}
               </div>
             </div>
 
-            <div className="flex items-center gap-3 lg:hidden">
+            <div className="mt-1 flex items-center gap-2 xl:hidden">
+              <Sheet>
+                <SheetTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    <MessageSquare className="size-4" />
+                    Chats
+                  </Button>
+                </SheetTrigger>
+                <SheetContent side="left" className="w-[90vw] max-w-sm">
+                  <SheetHeader>
+                    <SheetTitle>Conversations</SheetTitle>
+                    <SheetDescription>Switch between chats quickly.</SheetDescription>
+                  </SheetHeader>
+                  <div className="px-4 pb-4">
+                    {conversations ? (
+                      <ConversationsPanel
+                        activeConversationId={conversationId}
+                        conversations={conversations}
+                        currentUserName={currentUser?.name}
+                        unreadByConversation={unreadByConversation}
+                        title="Chats"
+                      />
+                    ) : (
+                      <p className="text-sm text-muted-foreground">Loading conversations...</p>
+                    )}
+                  </div>
+                </SheetContent>
+              </Sheet>
+
               <Button variant="ghost" size="sm" asChild>
                 <Link href="/dashboard">
                   <ArrowLeft className="size-4" />
@@ -493,148 +565,64 @@ export default function ChatPage() {
             </div>
           ) : null}
 
-          <CardContent className="space-y-4 px-5 py-4">
-            <ScrollArea
-              className="h-[56vh] rounded-lg border"
-              onScrollCapture={() => {
+          <CardContent className="space-y-4 px-4 py-4">
+            <div
+              className="chat-scroll h-[50vh] overflow-y-auto rounded-xl border bg-background/70 sm:h-[58vh]"
+              onScroll={() => {
                 if (isNearBottom()) {
                   setShowNewMessagesButton(false);
                 }
               }}
+              ref={messageListRef}
             >
-              <div className="space-y-3 p-3" ref={messageListRef}>
+              <div className="space-y-3 p-3">
                 {orderedMessages.length === 0 ? (
                   <p className="text-sm text-muted-foreground">No messages yet. Send the first one.</p>
                 ) : (
-                  orderedMessages.map((message) => {
+                  orderedMessages.map((message, index) => {
+                    const dayKey = getDayBucketKey(message.createdAt);
+                    const previous = orderedMessages[index - 1];
+                    const previousDayKey = previous ? getDayBucketKey(previous.createdAt) : null;
+                    const showDaySeparator = dayKey !== previousDayKey;
+
                     return (
-                      <article
-                        className={cn(
-                          "rounded-xl border px-3 py-2",
-                          message.isOwn ? "ml-4 border-primary/30 bg-primary/5" : "mr-4 bg-card",
-                        )}
-                        key={message._id}
-                      >
-                        <div className="mb-2 flex items-center justify-between gap-3">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <Avatar size="sm">
-                              <AvatarFallback>{initials(message.senderName)}</AvatarFallback>
-                            </Avatar>
-                            <p className="truncate text-sm font-semibold">{message.senderName}</p>
-                          </div>
-                          <span className="text-xs text-muted-foreground">
-                            {formatMessageTimestamp(message.createdAt)}
-                          </span>
-                        </div>
-
-                        {editingMessageId === message._id ? (
-                          <form className="space-y-2" onSubmit={handleEditSubmit}>
-                            <Textarea
-                              onChange={(event) => setEditingContent(event.target.value)}
-                              rows={2}
-                              value={editingContent}
-                            />
-                            <div className="flex gap-2">
-                              <Button disabled={busyAction === "edit"} size="sm" type="submit">
-                                Save
-                              </Button>
-                              <Button
-                                onClick={() => {
-                                  setEditingMessageId(null);
-                                  setEditingContent("");
-                                }}
-                                size="sm"
-                                type="button"
-                                variant="outline"
-                              >
-                                Cancel
-                              </Button>
-                            </div>
-                          </form>
-                        ) : (
-                          <p className="text-sm text-foreground">
-                            {message.deletedAt ? (
-                              <span className="italic text-muted-foreground">This message was deleted</span>
-                            ) : (
-                              message.content
-                            )}
-                            {message.editedAt ? <span className="ml-2 text-xs text-muted-foreground">(edited)</span> : null}
-                          </p>
-                        )}
-
-                        {message.attachments.length > 0 ? (
-                          <ul className="mt-2 space-y-1">
-                            {message.attachments.map((attachment) => (
-                              <li key={attachment.attachmentId}>
-                                {attachment.url ? (
-                                  <a
-                                    className="text-xs text-primary underline-offset-2 hover:underline"
-                                    href={attachment.url}
-                                    rel="noreferrer"
-                                    target="_blank"
-                                  >
-                                    {attachment.fileName}
-                                  </a>
-                                ) : (
-                                  <span className="text-xs text-muted-foreground">{attachment.fileName}</span>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {EMOJI_REACTIONS.map((emoji) => {
-                            const found = message.reactions.find((reaction) => reaction.emoji === emoji);
-                            const count = found?.count ?? 0;
-                            const reacted = found?.reacted ?? false;
-                            return (
-                              <Button
-                                className="h-7 rounded-full px-2"
-                                key={emoji}
-                                onClick={() => void toggleReaction({ messageId: message._id as never, emoji })}
-                                size="xs"
-                                type="button"
-                                variant={reacted ? "secondary" : "outline"}
-                              >
-                                {emoji} {count > 0 ? count : ""}
-                              </Button>
-                            );
-                          })}
-                        </div>
-
-                        {message.isOwn && !message.deletedAt && editingMessageId !== message._id ? (
-                          <div className="mt-2 flex gap-2">
-                            <Button
-                              onClick={() => {
-                                setEditingMessageId(message._id);
-                                setEditingContent(message.content ?? "");
-                              }}
-                              size="xs"
-                              type="button"
-                              variant="ghost"
-                            >
-                              <Pencil className="size-3" />
-                              Edit
-                            </Button>
-                            <Button
-                              disabled={busyAction === "delete"}
-                              onClick={() => void handleDelete(message._id)}
-                              size="xs"
-                              type="button"
-                              variant="ghost"
-                            >
-                              <Trash2 className="size-3" />
-                              Delete
-                            </Button>
+                      <div className="space-y-2" key={message._id}>
+                        {showDaySeparator ? (
+                          <div className="flex justify-center">
+                            <span className="rounded-full border border-border/70 bg-background/80 px-3 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur">
+                              {formatDaySeparator(message.createdAt)}
+                            </span>
                           </div>
                         ) : null}
-                      </article>
+                    <MessageBubble
+                          busyAction={busyAction}
+                          editingContent={editingContent}
+                          isEditing={editingMessageId === message._id}
+                          message={message}
+                          onCancelEdit={() => {
+                            setEditingMessageId(null);
+                            setEditingContent("");
+                          }}
+                          onChangeEditingContent={setEditingContent}
+                          onDelete={async () => {
+                            await handleDelete(message._id);
+                          }}
+                          onSaveEdit={handleSaveEdit}
+                      onStartEdit={() => {
+                        setEditingMessageId(message._id);
+                        setEditingContent(message.content ?? "");
+                      }}
+                      onShare={() => openShareSheet(message._id)}
+                      onToggleReaction={async (emoji) => {
+                        await toggleReaction({ messageId: message._id as never, emoji });
+                      }}
+                    />
+                      </div>
                     );
                   })
                 )}
               </div>
-            </ScrollArea>
+            </div>
 
             {showNewMessagesButton ? (
               <Button
@@ -651,30 +639,15 @@ export default function ChatPage() {
               </Button>
             ) : null}
 
-            <form className="space-y-3 rounded-lg border p-3" onSubmit={handleSend}>
-              <Textarea
-                onChange={(event) => setNewMessage(event.target.value)}
-                placeholder="Type a message..."
-                rows={3}
-                value={newMessage}
-              />
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
-                  <ImagePlus className="size-4" />
-                  <span>{selectedFile ? selectedFile.name : "Attach file"}</span>
-                  <input
-                    accept=".png,.jpg,.jpeg,.webp,.pdf,.txt"
-                    className="hidden"
-                    onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)}
-                    type="file"
-                  />
-                </label>
-                <Button disabled={busyAction === "send"} type="submit">
-                  {busyAction === "send" ? <LoaderCircle className="size-4 animate-spin" /> : null}
-                  {busyAction === "send" ? "Sending..." : "Send"}
-                </Button>
-              </div>
-            </form>
+            <ChatComposer
+              busy={busyAction === "send"}
+              message={newMessage}
+              onFileChange={setSelectedFile}
+              onInsertEmoji={(emoji) => setNewMessage((prev) => `${prev}${emoji}`)}
+              onMessageChange={setNewMessage}
+              onSubmit={handleSend}
+              selectedFile={selectedFile}
+            />
 
             {error ? (
               <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
@@ -688,34 +661,108 @@ export default function ChatPage() {
             ) : null}
           </CardContent>
         </Card>
+      </div>
+
+      <aside>
+        <Card className="hidden py-0 xl:block">
+          <CardHeader className="px-5 pt-5 pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Users className="size-4" />
+              {conversation?.type === "group" ? "Group Details" : "Chat Details"}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4 px-5 pb-5">{renderDetailsPanel()}</CardContent>
+        </Card>
 
         {conversation?.type === "group" ? (
-          <div className="hidden lg:block">
-            <Card className="py-0">
-              <CardHeader className="px-5 pt-5 pb-3">
-                <CardTitle className="flex items-center gap-2 text-base">
+          <div className="xl:hidden">
+            <Sheet>
+              <SheetTrigger asChild>
+                <Button variant="outline" className="w-full">
                   <Users className="size-4" />
-                  Group Details
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4 px-5 pb-5">{renderGroupPanel()}</CardContent>
-            </Card>
+                  Group details
+                </Button>
+              </SheetTrigger>
+              <SheetContent side="right" className="w-[90vw] max-w-sm">
+                <SheetHeader>
+                  <SheetTitle>Group Details</SheetTitle>
+                  <SheetDescription>Members and settings.</SheetDescription>
+                </SheetHeader>
+                <div className="space-y-4 px-4 pb-4">{renderDetailsPanel()}</div>
+              </SheetContent>
+            </Sheet>
           </div>
         ) : null}
-      </div>
+      </aside>
+
+      <Sheet
+        onOpenChange={(open) => {
+          if (!open) {
+            setShareMessageId(null);
+            setShareTargetConversationIds([]);
+          }
+        }}
+        open={Boolean(shareMessageId)}
+      >
+        <SheetContent side="right" className="w-[92vw] max-w-md">
+          <SheetHeader>
+            <SheetTitle>Share Message</SheetTitle>
+            <SheetDescription>Select conversations to forward this message.</SheetDescription>
+          </SheetHeader>
+          <div className="space-y-4 px-4 pb-4">
+            {shareableConversations.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No other conversations available.</p>
+            ) : (
+              <div className="space-y-2">
+                {shareableConversations.map((item) => {
+                  const selected = shareTargetConversationIds.includes(item.conversationId);
+                  return (
+                    <button
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-sm",
+                        selected ? "border-primary bg-primary/10" : "",
+                      )}
+                      key={item.conversationId}
+                      onClick={() => toggleShareTarget(item.conversationId)}
+                      type="button"
+                    >
+                      <span>{item.title}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {selected
+                          ? "Selected"
+                          : item.type === "dm"
+                            ? "Direct message"
+                            : `${item.memberCount} members`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <Button
+              className="w-full"
+              disabled={sharingMessage || shareableConversations.length === 0}
+              onClick={() => void handleShareMessage()}
+              type="button"
+            >
+              {sharingMessage ? "Sharing..." : "Share message"}
+            </Button>
+          </div>
+        </SheetContent>
+      </Sheet>
     </section>
   );
 
-  function renderGroupPanel() {
+  function renderDetailsPanel() {
     if (conversation?.type !== "group") {
-      return null;
+      return <p className="text-sm text-muted-foreground">Private conversation.</p>;
     }
 
     return (
       <>
         <ul className="space-y-2">
           {(members ?? []).map((member) => (
-            <li className="flex items-center justify-between gap-3 rounded-md border p-2" key={member.userId}>
+            <li className="flex items-center justify-between gap-3 rounded-xl border p-2" key={member.userId}>
               <div>
                 <p className="flex items-center gap-2 text-sm font-medium">
                   <span className={cn("size-2 rounded-full", member.isOnline ? "bg-emerald-500" : "bg-zinc-400")} />
@@ -739,7 +786,7 @@ export default function ChatPage() {
         </ul>
 
         {canManageMembers ? (
-          <form className="space-y-2 rounded-md border p-3" onSubmit={handleUpdateGroupMetadata}>
+          <form className="space-y-2 rounded-xl border p-3" onSubmit={handleUpdateGroupMetadata}>
             <p className="text-sm font-medium">Group settings</p>
             <Input
               onChange={(event) => setGroupTitleInput(event.target.value)}
@@ -751,6 +798,16 @@ export default function ChatPage() {
               placeholder="Avatar URL"
               value={groupAvatarInput}
             />
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm">
+              {uploadingGroupAvatar ? "Uploading..." : "Upload group image"}
+              <input
+                accept="image/*"
+                className="hidden"
+                disabled={uploadingGroupAvatar}
+                onChange={(event) => void handleUploadGroupAvatar(event.target.files?.[0] ?? null)}
+                type="file"
+              />
+            </label>
             <Button disabled={busyAction === "member"} size="sm" type="submit">
               Save group
             </Button>
@@ -772,11 +829,13 @@ export default function ChatPage() {
               </SelectContent>
             </Select>
             <Button disabled={busyAction === "member" || !selectedMemberId} size="sm" type="submit" variant="secondary">
-              <MoreHorizontal className="size-4" />
               Add
             </Button>
           </form>
         ) : null}
+
+        <Separator />
+        <div className="text-xs text-muted-foreground">{members?.length ?? 0} members</div>
       </>
     );
   }

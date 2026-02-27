@@ -170,3 +170,41 @@ export const updateMetadata = mutation({
     return { conversationId: conversation._id };
   },
 });
+
+export const setAvatarFromStorage = mutation({
+  args: {
+    conversationId: v.id("conversations"),
+    storageId: v.id("_storage"),
+  },
+  returns: v.object({
+    conversationId: v.id("conversations"),
+    avatarUrl: v.union(v.string(), v.null()),
+  }),
+  handler: async (ctx, args) => {
+    const { conversation, membership } = await requireConversationMembership(ctx, args.conversationId);
+    assertGroupConversation(conversation.type);
+    if (!canManageGroup(membership.role)) {
+      return normalizeError("FORBIDDEN", "Only group admins or owners can update group avatar.");
+    }
+    await enforceRateLimit(ctx, {
+      key: `group-avatar-upload:${membership.userId}:${args.conversationId}`,
+      maxCount: 10,
+      windowMs: 60_000,
+    });
+
+    const uploadUrl = await ctx.storage.getUrl(args.storageId);
+    if (!uploadUrl) {
+      return normalizeError("BAD_REQUEST", "Uploaded image could not be resolved.");
+    }
+
+    await ctx.db.patch(conversation._id, {
+      avatarUrl: uploadUrl,
+      updatedAt: Date.now(),
+    });
+
+    return {
+      conversationId: conversation._id,
+      avatarUrl: uploadUrl,
+    };
+  },
+});

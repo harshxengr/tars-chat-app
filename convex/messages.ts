@@ -45,6 +45,7 @@ function toTimelineMessage(
     conversationId: message.conversationId,
     senderId: message.senderId,
     senderName: sender?.name ?? "Unknown User",
+    senderAvatarUrl: sender?.avatarUrl ?? null,
     content: message.deletedAt ? null : message.content,
     kind: message.kind,
     createdAt: message.createdAt,
@@ -240,6 +241,13 @@ export const remove = mutation({
       deletedAt: now,
       updatedAt: now,
     });
+    const attachments = await ctx.db
+      .query("messageAttachments")
+      .withIndex("by_message", (q) => q.eq("messageId", args.messageId))
+      .collect();
+    for (const attachment of attachments) {
+      await ctx.db.delete(attachment._id);
+    }
 
     return { messageId: args.messageId };
   },
@@ -335,3 +343,86 @@ export const sendWithAttachment = mutation({
     return { messageId };
   },
 });
+
+export const shareToConversations = mutation({
+  args: {
+    messageId: v.id("messages"),
+    targetConversationIds: v.array(v.id("conversations")),
+  },
+  returns: v.object({
+    sharedCount: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const sourceMessage = await ctx.db.get(args.messageId);
+    if (!sourceMessage) {
+      return normalizeError("NOT_FOUND", "Message not found.");
+    }
+
+    const { currentUser } = await requireConversationMembership(ctx, sourceMessage.conversationId);
+    await enforceRateLimit(ctx, {
+      key: `share-message:${currentUser._id}`,
+      maxCount: 20,
+      windowMs: 60_000,
+    });
+
+    const uniqueTargets = Array.from(new Set(args.targetConversationIds)).filter(
+      (conversationId) => conversationId !== sourceMessage.conversationId,
+    );
+    if (!uniqueTargets.length) {
+      return normalizeError("BAD_REQUEST", "Choose at least one target conversation.");
+    }
+
+    const sourceAttachments = await ctx.db
+      .query("messageAttachments")
+      .withIndex("by_message", (q) => q.eq("messageId", sourceMessage._id))
+      .collect();
+
+    let sharedCount = 0;
+    for (const targetConversationId of uniqueTargets) {
+      const { conversation, membership } = await requireConversationMembership(ctx, targetConversationId);
+
+      const now = Date.now();
+      const forwardedContent = sourceMessage.deletedAt
+        ? "Forwarded a deleted message"
+        : sourceMessage.content
+          ? `Forwarded: ${sourceMessage.content}`
+          : "Forwarded message";
+
+      const messageId = await ctx.db.insert("messages", {
+        conversationId: targetConversationId,
+        senderId: currentUser._id,
+        content: forwardedContent,
+        kind: "text",
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      for (const attachment of sourceAttachments) {
+        await ctx.db.insert("messageAttachments", {
+          messageId,
+          conversationId: targetConversationId,
+          uploaderId: currentUser._id,
+          storageId: attachment.storageId,
+          fileName: attachment.fileName,
+          mimeType: attachment.mimeType,
+          sizeBytes: attachment.sizeBytes,
+          createdAt: now,
+        });
+      }
+
+      await ctx.db.patch(conversation._id, {
+        latestMessageAt: now,
+        updatedAt: now,
+      });
+      await ctx.db.patch(membership._id, {
+        lastReadAt: now,
+        lastReadMessageId: messageId,
+      });
+      sharedCount += 1;
+    }
+
+    return { sharedCount };
+  },
+});
+
+export const shareToGroups = shareToConversations;
