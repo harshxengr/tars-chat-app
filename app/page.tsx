@@ -1,18 +1,10 @@
-"use client"
+import { auth } from "@clerk/nextjs/server";
+import { redirect } from "next/navigation";
 
-import { Authenticated, Unauthenticated } from "convex/react";
-import { SignInButton, UserButton } from "@clerk/nextjs";
-
-export default function Home() {
-  return (
-    <>
-      <Authenticated>
-        <UserButton />
-      </Authenticated>
-      <Unauthenticated>
-        <SignInButton />
-      </Unauthenticated>
-    </>
-  );
+export default async function Home() {
+  const { userId } = await auth();
+  if (userId) {
+    redirect("/dashboard");
+  }
+  redirect("/sign-in");
 }
-
