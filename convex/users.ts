@@ -218,6 +218,43 @@ export const updateProfile = mutation({
   },
 });
 
+export const setAvatarFromStorage = mutation({
+  args: {
+    storageId: v.id("_storage"),
+  },
+  returns: v.object({
+    _id: v.id("users"),
+    clerkId: v.string(),
+    name: v.string(),
+    email: v.union(v.string(), v.null()),
+    avatarUrl: v.union(v.string(), v.null()),
+    status: v.union(v.literal("online"), v.literal("offline"), v.literal("away")),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    lastSeenAt: v.number(),
+    isOnline: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const user = await requireCurrentUser(ctx);
+    const uploadUrl = await ctx.storage.getUrl(args.storageId);
+    if (!uploadUrl) {
+      return normalizeError("BAD_REQUEST", "Uploaded image could not be resolved.");
+    }
+
+    const updatedAt = Date.now();
+    await ctx.db.patch(user._id, {
+      avatarUrl: uploadUrl,
+      updatedAt,
+    });
+
+    const updatedUser = await ctx.db.get(user._id);
+    if (!updatedUser) {
+      return normalizeError("BAD_REQUEST", "Failed to update profile image.");
+    }
+    return toUserResponse(updatedUser);
+  },
+});
+
 export const listDirectory = query({
   args: {
     search: v.optional(v.string()),

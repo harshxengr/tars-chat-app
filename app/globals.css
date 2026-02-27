@@ -129,3 +129,109 @@
     background-attachment: fixed;
   }
 }
+
+@layer components {
+  .chat-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--primary) 50%, var(--muted) 50%) transparent;
+  }
+
+  .chat-scroll::-webkit-scrollbar {
+    width: 7px;
+  }
+
+  .chat-scroll::-webkit-scrollbar-track {
+    background:
+      linear-gradient(
+        to bottom,
+        transparent 0%,
+        color-mix(in oklch, var(--border) 28%, transparent) 12%,
+        color-mix(in oklch, var(--border) 28%, transparent) 88%,
+        transparent 100%
+      );
+    border-radius: 9999px;
+    margin-block: 6px;
+  }
+
+  .chat-scroll::-webkit-scrollbar-thumb {
+    background:
+      linear-gradient(
+        to bottom,
+        color-mix(in oklch, var(--primary) 64%, var(--muted) 36%),
+        color-mix(in oklch, var(--primary) 44%, var(--muted) 56%)
+      );
+    border: 1px solid color-mix(in oklch, var(--primary) 38%, transparent);
+    border-radius: 9999px;
+    box-shadow: 0 2px 8px color-mix(in oklch, var(--primary) 26%, transparent);
+    transition: transform 180ms ease, box-shadow 180ms ease, filter 180ms ease;
+  }
+
+  .chat-scroll:hover::-webkit-scrollbar-thumb {
+    filter: brightness(1.08);
+    box-shadow: 0 3px 10px color-mix(in oklch, var(--primary) 38%, transparent);
+    transform: scaleX(1.15);
+  }
+
+  .chat-scroll::-webkit-scrollbar-thumb:active {
+    filter: brightness(1.12);
+    box-shadow: 0 0 0 1px color-mix(in oklch, var(--primary) 45%, transparent);
+    transform: scaleX(1.22);
+  }
+
+  .dark .chat-scroll::-webkit-scrollbar-thumb {
+    background:
+      linear-gradient(
+        to bottom,
+        color-mix(in oklch, var(--primary) 56%, var(--muted) 44%),
+        color-mix(in oklch, var(--primary) 38%, var(--muted) 62%)
+      );
+    border-color: color-mix(in oklch, var(--primary) 26%, transparent);
+  }
+
+  .dark .chat-scroll:hover::-webkit-scrollbar-thumb {
+    filter: brightness(1.12);
+  }
+
+  .dark .cl-socialButtonsBlockButton,
+  .dark .cl-socialButtonsProviderIcon__google,
+  .dark .cl-socialButtonsProviderIcon {
+    color: rgb(241 245 249) !important;
+  }
+
+  .dark .cl-socialButtonsBlockButton {
+    background-color: rgb(255 255 255 / 0.06) !important;
+    border-color: rgb(255 255 255 / 0.12) !important;
+  }
+
+  .dark .cl-socialButtonsBlockButtonText {
+    color: rgb(241 245 249) !important;
+  }
+
+  .dark .cl-formFieldLabel,
+  .dark .cl-headerTitle,
+  .dark .cl-headerSubtitle,
+  .dark .cl-footerActionText {
+    color: rgb(226 232 240) !important;
+  }
+
+  .dark .cl-formFieldInput {
+    color: rgb(241 245 249) !important;
+  }
+
+  .dark .cl-userButtonPopoverCard,
+  .dark .cl-userButtonPopoverMain,
+  .dark .cl-userButtonPopoverActions,
+  .dark .cl-userPreview {
+    color: rgb(241 245 249) !important;
+  }
+
+  .dark .cl-userButtonPopoverActionButton,
+  .dark .cl-userButtonPopoverActionButtonText,
+  .dark .cl-userButtonPopoverActionButtonIcon {
+    color: rgb(226 232 240) !important;
+  }
+
+  .dark .cl-userButtonPopoverActionButton:hover {
+    background-color: rgb(255 255 255 / 0.08) !important;
+  }
+}

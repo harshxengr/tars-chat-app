@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { UserButton } from "@clerk/nextjs";
 import { useQuery } from "convex/react";
 import type { FunctionReference } from "convex/server";
 import { LayoutDashboard, MessageCircleMore, Settings } from "lucide-react";
@@ -16,6 +15,8 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { ThemedUserButton } from "@/components/themed-user-button";
 
 type CurrentUser = {
   name: string;
@@ -33,17 +34,15 @@ export function DashboardHeader() {
     | undefined;
 
   return (
-    <header className="sticky top-0 z-30 border-b bg-background/80 backdrop-blur supports-backdrop-filter:bg-background/70">
+    <header className="sticky top-0 z-40 border-b bg-background/70 backdrop-blur-xl">
       <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="grid size-10 place-content-center rounded-lg bg-primary text-primary-foreground shadow-sm">
+          <div className="grid size-10 place-content-center rounded-xl bg-primary text-primary-foreground shadow-sm shadow-primary/20">
             <MessageCircleMore className="size-5" />
           </div>
           <div className="min-w-0">
             <p className="text-xs uppercase tracking-[0.16em] text-muted-foreground">Tars Chat</p>
-            <p className="truncate text-sm font-semibold">
-              {currentUser ? `Welcome, ${currentUser.name}` : "Dashboard"}
-            </p>
+            <p className="truncate text-sm font-semibold">{currentUser ? `Welcome, ${currentUser.name}` : "Dashboard"}</p>
           </div>
           {currentUser ? (
             <Badge variant="outline" className="hidden sm:inline-flex">
@@ -53,7 +52,8 @@ export function DashboardHeader() {
           ) : null}
         </div>
 
-        <div className="hidden items-center gap-2 md:flex">
+        <div className="hidden items-center gap-1 md:flex">
+          <ThemeToggle />
           <Button variant="ghost" asChild>
             <Link href="/dashboard">
               <LayoutDashboard className="size-4" />
@@ -66,10 +66,11 @@ export function DashboardHeader() {
               Settings
             </Link>
           </Button>
-          <UserButton afterSignOutUrl="/" />
+          <ThemedUserButton />
         </div>
 
         <div className="flex items-center gap-2 md:hidden">
+          <ThemeToggle />
           {currentUser ? (
             <Avatar size="sm">
               <AvatarFallback>{getInitials(currentUser.name)}</AvatarFallback>
@@ -100,7 +101,7 @@ export function DashboardHeader() {
                   </Link>
                 </Button>
                 <div className="pt-2">
-                  <UserButton afterSignOutUrl="/" />
+                  <ThemedUserButton />
                 </div>
               </div>
             </SheetContent>

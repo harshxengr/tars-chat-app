@@ -5,7 +5,7 @@ import { useMutation, useQuery } from "convex/react";
 import type { FunctionReference } from "convex/server";
 import { useRouter } from "next/navigation";
 import { MessageSquarePlus, Search, UsersRound } from "lucide-react";
-import { ConversationList } from "@/components/dashboard/conversation-list";
+import { ConversationsPanel } from "@/components/dashboard/conversations-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,6 +22,22 @@ type DirectoryUser = {
   isOnline: boolean;
 };
 
+function extractReadableError(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return "Failed to create group.";
+  }
+
+  if (error.message.includes("A group needs at least two members including you")) {
+    return "Add at least one member to create a group.";
+  }
+
+  if (error.message.includes("Uncaught ConvexError")) {
+    return "Could not create the group. Please check your inputs and try again.";
+  }
+
+  return error.message;
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const [userSearch, setUserSearch] = useState("");
@@ -34,6 +50,9 @@ export default function DashboardPage() {
   const conversations = useQuery(
     "conversations:listMine" as unknown as FunctionReference<"query">,
   ) as ConversationListItem[] | undefined;
+  const currentUser = useQuery("users:getCurrent" as unknown as FunctionReference<"query">) as
+    | { name: string }
+    | undefined;
   const unreadCounts = useQuery(
     "conversations:unreadCounts" as unknown as FunctionReference<"query">,
   ) as { conversationId: string; unreadCount: number }[] | undefined;
@@ -68,6 +87,17 @@ export default function DashboardPage() {
   async function handleCreateGroup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+
+    if (!groupTitle.trim()) {
+      setError("Enter a group name first.");
+      return;
+    }
+
+    if (selectedMemberIds.length === 0) {
+      setError("Add at least one member to create a group.");
+      return;
+    }
+
     setLoadingAction("group");
     try {
       const result = await createGroup({
@@ -78,7 +108,7 @@ export default function DashboardPage() {
       setSelectedMemberIds([]);
       router.push(`/dashboard/chat/${result.conversationId}`);
     } catch (groupError) {
-      setError(groupError instanceof Error ? groupError.message : "Failed to create group.");
+      setError(extractReadableError(groupError));
     } finally {
       setLoadingAction(null);
     }
@@ -86,23 +116,13 @@ export default function DashboardPage() {
 
   return (
     <section className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
-      <Card className="py-0">
-        <CardHeader className="px-5 pt-5">
-          <CardTitle className="text-lg">Conversations</CardTitle>
-          <CardDescription>Jump back into your latest chats.</CardDescription>
-        </CardHeader>
-        <CardContent className="px-5 pb-5">
-          {conversations === undefined ? (
-            <div className="space-y-2">
-              <Skeleton className="h-16 w-full" />
-              <Skeleton className="h-16 w-full" />
-              <Skeleton className="h-16 w-full" />
-            </div>
-          ) : (
-            <ConversationList conversations={conversations} unreadByConversation={unreadByConversation} />
-          )}
-        </CardContent>
-      </Card>
+      {conversations === undefined ? null : (
+        <ConversationsPanel
+          conversations={conversations}
+          currentUserName={currentUser?.name}
+          unreadByConversation={unreadByConversation}
+        />
+      )}
 
       <div className="space-y-4">
         <Card className="py-0">
@@ -137,7 +157,12 @@ export default function DashboardPage() {
                   {users.map((user) => (
                     <li className="flex items-center justify-between rounded-md border p-2" key={user._id}>
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">{user.name}</p>
+                        <p className="flex items-center gap-2 truncate text-sm font-medium">
+                          <span
+                            className={`size-2 rounded-full ${user.isOnline ? "bg-emerald-500" : "bg-zinc-300"}`}
+                          />
+                          <span className="truncate">{user.name}</span>
+                        </p>
                         <p className="truncate text-xs text-muted-foreground">{user.email ?? "No email"}</p>
                       </div>
                       <Button
@@ -188,7 +213,12 @@ export default function DashboardPage() {
                         }}
                         type="button"
                       >
-                        <span className="truncate">{user.name}</span>
+                        <span className="flex items-center gap-2 truncate">
+                          <span
+                            className={`size-2 rounded-full ${user.isOnline ? "bg-emerald-500" : "bg-zinc-300"}`}
+                          />
+                          <span className="truncate">{user.name}</span>
+                        </span>
                         {selected ? <Badge>Selected</Badge> : <Badge variant="outline">Add</Badge>}
                       </button>
                     );

@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReference } from "convex/server";
-import { CircleCheckBig, LoaderCircle, UserCog } from "lucide-react";
+import { CircleCheckBig, LoaderCircle, Upload, UserCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -26,11 +26,16 @@ export default function SettingsPage() {
     | UserProfile
     | undefined;
   const updateProfile = useMutation("users:updateProfile" as unknown as FunctionReference<"mutation">);
+  const getUploadUrl = useMutation("attachments:getUploadUrl" as unknown as FunctionReference<"mutation">);
+  const setAvatarFromStorage = useMutation(
+    "users:setAvatarFromStorage" as unknown as FunctionReference<"mutation">,
+  );
 
   const [name, setName] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [status, setStatus] = useState<"online" | "offline" | "away">("online");
   const [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
@@ -57,6 +62,37 @@ export default function SettingsPage() {
       setFeedback(error instanceof Error ? error.message : "Failed to update profile.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleUploadAvatar(file: File | null) {
+    if (!file) {
+      return;
+    }
+    setFeedback(null);
+    setUploadingAvatar(true);
+    try {
+      const { uploadUrl } = await getUploadUrl({});
+      const uploadResponse = await fetch(uploadUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": file.type || "application/octet-stream",
+        },
+        body: file,
+      });
+      if (!uploadResponse.ok) {
+        throw new Error("Avatar upload failed.");
+      }
+      const uploadJson = (await uploadResponse.json()) as { storageId: string };
+      const updated = (await setAvatarFromStorage({ storageId: uploadJson.storageId as never })) as {
+        avatarUrl: string | null;
+      };
+      setAvatarUrl(updated.avatarUrl ?? "");
+      setFeedback("Profile image updated.");
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : "Failed to upload profile image.");
+    } finally {
+      setUploadingAvatar(false);
     }
   }
 
@@ -89,6 +125,17 @@ export default function SettingsPage() {
                 placeholder="https://example.com/avatar.png"
                 value={avatarUrl}
               />
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm">
+                <Upload className="size-4" />
+                {uploadingAvatar ? "Uploading..." : "Upload from device"}
+                <input
+                  accept="image/*"
+                  className="hidden"
+                  disabled={uploadingAvatar}
+                  onChange={(event) => void handleUploadAvatar(event.target.files?.[0] ?? null)}
+                  type="file"
+                />
+              </label>
             </div>
 
             <div className="space-y-2">

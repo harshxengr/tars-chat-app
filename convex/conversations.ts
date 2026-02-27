@@ -44,12 +44,19 @@ function toConversationListItem(
   conversation: Doc<"conversations">,
   memberCount: number,
   latestMessagePreview: string | null,
+  overrides?: {
+    title?: string;
+    avatarUrl?: string | null;
+  },
 ): ConversationListItem {
   return {
     conversationId: conversation._id,
     type: conversation.type,
-    title: conversation.title,
-    avatarUrl: conversation.avatarUrl ?? null,
+    title: overrides?.title ?? conversation.title,
+    avatarUrl:
+      overrides?.avatarUrl !== undefined
+        ? overrides.avatarUrl
+        : conversation.avatarUrl ?? null,
     latestMessageAt: conversation.latestMessageAt,
     memberCount,
     latestMessagePreview,
@@ -76,42 +83,77 @@ export const listMine = query({
       .withIndex("by_user", (q) => q.eq("userId", currentUser._id))
       .collect();
 
-    const conversations: Doc<"conversations">[] = [];
     const memberCountByConversation = new Map<Id<"conversations">, number>();
     const previewByConversation = new Map<Id<"conversations">, string | null>();
+    const displayByConversation = new Map<
+      Id<"conversations">,
+      { title: string; avatarUrl: string | null }
+    >();
+    const conversations = (await Promise.all(
+      memberships.map(async (membership) => ctx.db.get(membership.conversationId)),
+    )).filter((conversation): conversation is Doc<"conversations"> => Boolean(conversation));
 
-    for (const membership of memberships) {
-      const conversation = await ctx.db.get(membership.conversationId);
-      if (!conversation) {
-        continue;
-      }
+    await Promise.all(
+      conversations.map(async (conversation) => {
+        const [members, latestMessage] = await Promise.all([
+          ctx.db
+            .query("conversationMembers")
+            .withIndex("by_conversation", (q) => q.eq("conversationId", conversation._id))
+            .collect(),
+          ctx.db
+            .query("messages")
+            .withIndex("by_conversation_created_at", (q) => q.eq("conversationId", conversation._id))
+            .order("desc")
+            .first(),
+        ]);
 
-      const members = await ctx.db
-        .query("conversationMembers")
-        .withIndex("by_conversation", (q) => q.eq("conversationId", conversation._id))
-        .collect();
-      const latestMessage = await ctx.db
-        .query("messages")
-        .withIndex("by_conversation_created_at", (q) => q.eq("conversationId", conversation._id))
-        .order("desc")
-        .first();
-      const latestMessagePreview = latestMessage
-        ? latestMessage.deletedAt
-          ? "This message was deleted"
-          : latestMessage.content
-        : null;
+        const latestMessagePreview = latestMessage
+          ? latestMessage.deletedAt
+            ? "This message was deleted"
+            : latestMessage.content
+          : null;
 
-      conversations.push(conversation);
-      memberCountByConversation.set(conversation._id, members.length);
-      previewByConversation.set(conversation._id, latestMessagePreview);
-    }
+        let resolvedTitle = conversation.title;
+        let resolvedAvatarUrl: string | null = conversation.avatarUrl ?? null;
+        if (conversation.type === "dm") {
+          const otherMembership = members.find((member) => member.userId !== currentUser._id);
+          if (otherMembership) {
+            const otherUser = await ctx.db.get(otherMembership.userId);
+            if (otherUser) {
+              resolvedTitle = otherUser.name;
+              resolvedAvatarUrl = otherUser.avatarUrl ?? null;
+            }
+          }
+        }
 
-    return buildConversationListFromMemberships(
+        memberCountByConversation.set(conversation._id, members.length);
+        previewByConversation.set(conversation._id, latestMessagePreview);
+        displayByConversation.set(conversation._id, {
+          title: resolvedTitle,
+          avatarUrl: resolvedAvatarUrl,
+        });
+      }),
+    );
+
+    const baseItems = buildConversationListFromMemberships(
       memberships,
       conversations,
       memberCountByConversation,
       previewByConversation,
     );
+    const resolvedItems = baseItems.map((item) => {
+      const display = displayByConversation.get(item.conversationId);
+      if (!display) {
+        return item;
+      }
+      return {
+        ...item,
+        title: display.title,
+        avatarUrl: display.avatarUrl,
+      };
+    });
+
+    return sortConversationList(resolvedItems);
   },
 });
 
@@ -130,7 +172,10 @@ export const getMineById = query({
     myRole: v.union(v.literal("owner"), v.literal("admin"), v.literal("member")),
   }),
   handler: async (ctx, args) => {
-    const { conversation, membership } = await requireConversationMembership(ctx, args.conversationId);
+    const { conversation, membership, currentUser } = await requireConversationMembership(
+      ctx,
+      args.conversationId,
+    );
     const members = await ctx.db
       .query("conversationMembers")
       .withIndex("by_conversation", (q) => q.eq("conversationId", conversation._id))
@@ -145,9 +190,24 @@ export const getMineById = query({
         ? "This message was deleted"
         : latestMessage.content
       : null;
+    let resolvedTitle = conversation.title;
+    let resolvedAvatarUrl: string | null = conversation.avatarUrl ?? null;
+    if (conversation.type === "dm") {
+      const otherMembership = members.find((member) => member.userId !== currentUser._id);
+      if (otherMembership) {
+        const otherUser = await ctx.db.get(otherMembership.userId);
+        if (otherUser) {
+          resolvedTitle = otherUser.name;
+          resolvedAvatarUrl = otherUser.avatarUrl ?? null;
+        }
+      }
+    }
 
     return {
-      ...toConversationListItem(conversation, members.length, latestMessagePreview),
+      ...toConversationListItem(conversation, members.length, latestMessagePreview, {
+        title: resolvedTitle,
+        avatarUrl: resolvedAvatarUrl,
+      }),
       myRole: membership.role,
     };
   },
@@ -174,12 +234,10 @@ export const unreadCounts = query({
         const messages = await ctx.db
           .query("messages")
           .withIndex("by_conversation_created_at", (q) =>
-            q.eq("conversationId", membership.conversationId),
+            q.eq("conversationId", membership.conversationId).gt("createdAt", lastReadAt),
           )
           .collect();
-        const unreadCount = messages.filter(
-          (message) => message.createdAt > lastReadAt && message.senderId !== currentUser._id,
-        ).length;
+        const unreadCount = messages.filter((message) => message.senderId !== currentUser._id).length;
         return {
           conversationId: membership.conversationId,
           unreadCount,

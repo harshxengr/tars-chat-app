@@ -3,6 +3,7 @@ export type ChatMessage = {
   conversationId: string;
   senderId: string;
   senderName: string;
+  senderAvatarUrl: string | null;
   content: string | null;
   kind: "text" | "system";
   createdAt: number;
